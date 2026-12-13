@@ -14,7 +14,9 @@ option(INSTALL_UDEV_RULES "Install udev rule for Orbbec cameras" ON)
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     add_compile_options(-Wall -Wextra -Werror -Wno-pedantic -Wno-array-bounds)
     add_compile_options(-Wno-error=deprecated-declarations)
-    add_link_options("-Wl,-z,relro,-z,now,-z,defs")
+    if(NOT APPLE)  # -z relro/now/defs are ELF linker options; ld64 rejects them
+        add_link_options("-Wl,-z,relro,-z,now,-z,defs")
+    endif()
 endif()
 
 # find dependencies
@@ -115,6 +117,22 @@ if(USE_RK_HW_DECODER)
     endif()
 endif()
 
+if(APPLE)
+    # The bundled SDK has Linux .so files only. On macOS use Orbbec's published macOS SDK
+    # build of the same version (universal arm64/x86_64 dylibs, @rpath install names).
+    set(ORBBEC_MACOS_SDK_NAME "OrbbecSDK_v2.10.6_202609291804_575347c_macOS")
+    set(ORBBEC_MACOS_SDK_URL
+        "https://github.com/orbbec/OrbbecSDK_v2/releases/download/v2.10.6/${ORBBEC_MACOS_SDK_NAME}.tar.gz")
+    set(ORBBEC_MACOS_SDK_SHA256 "e6616702332d201b6b467b5b5d522b833e51eea783ad35aae7de37acd522447b")
+    set(ORBBEC_MACOS_SDK_ARCHIVE "${CMAKE_BINARY_DIR}/${ORBBEC_MACOS_SDK_NAME}.tar.gz")
+    if(NOT EXISTS "${CMAKE_BINARY_DIR}/${ORBBEC_MACOS_SDK_NAME}/lib/libOrbbecSDK.dylib")
+        file(DOWNLOAD "${ORBBEC_MACOS_SDK_URL}" "${ORBBEC_MACOS_SDK_ARCHIVE}"
+            EXPECTED_HASH SHA256=${ORBBEC_MACOS_SDK_SHA256} TLS_VERIFY ON)
+        file(ARCHIVE_EXTRACT INPUT "${ORBBEC_MACOS_SDK_ARCHIVE}" DESTINATION "${CMAKE_BINARY_DIR}")
+    endif()
+    set(HOST_PLATFORM "macos")
+    set(ORBBEC_SDK_DIR "${CMAKE_BINARY_DIR}/${ORBBEC_MACOS_SDK_NAME}")
+else()
 execute_process(COMMAND uname -m OUTPUT_VARIABLE MACHINES)
 execute_process(COMMAND getconf LONG_BIT OUTPUT_VARIABLE MACHINES_BIT)
 message(STATUS "ORRBEC Machine : ${MACHINES}")
@@ -130,11 +148,19 @@ elseif((${MACHINES} MATCHES "aarch64") AND (${MACHINES_BIT} MATCHES "64"))
 endif()
 
 set(ORBBEC_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/SDK/${HOST_PLATFORM}")
+endif()
 set(ORBBEC_LIBS_DIR "${ORBBEC_SDK_DIR}/lib")
 set(ORBBEC_INCLUDE_DIR "${ORBBEC_SDK_DIR}/include/")
 
+if(APPLE)
+    # CMake rpaths are lists; a ':'-joined string becomes one bogus LC_RPATH on macOS. The SDK
+    # dylibs are installed into lib/, which @loader_path/../lib already reaches, so the build
+    # directory is only needed at build time.
+    list(APPEND CMAKE_BUILD_RPATH "${ORBBEC_LIBS_DIR}")
+else()
 set(CMAKE_BUILD_RPATH "${CMAKE_BUILD_RPATH}:${ORBBEC_LIBS_DIR}")
 set(CMAKE_INSTALL_RPATH "${CMAKE_INSTALL_RPATH}:${ORBBEC_LIBS_DIR}")
+endif()
 if(USE_NV_HW_DECODER)
     set(JETSON_MULTI_MEDIA_API_DIR /usr/src/jetson_multimedia_api)
     set(JETSON_MULTI_MEDIA_API_CLASS_DIR ${JETSON_MULTI_MEDIA_API_DIR}/samples/common/classes)
@@ -281,7 +307,7 @@ target_link_libraries(${PROJECT_NAME}
     Threads::Threads
     ${BACKWARD_LIBRARIES}
     rclcpp::rclcpp
-    rt
+    $<$<NOT:$<PLATFORM_ID:Darwin>>:rt>  # librt is part of libc on macOS
     tf2::tf2
     tf2_ros::tf2_ros
     ${EXTRA_TARGETS}
@@ -427,7 +453,7 @@ install(DIRECTORY config DESTINATION share/${PROJECT_NAME}/)
 install(DIRECTORY examples DESTINATION share/${PROJECT_NAME}/)
 install(DIRECTORY SDK/licenses/ DESTINATION share/${PROJECT_NAME}/SDK/licenses)
 install(DIRECTORY ${ORBBEC_INCLUDE_DIR} DESTINATION include)
-install(DIRECTORY ${ORBBEC_LIBS_DIR}/ DESTINATION lib/ FILES_MATCHING PATTERN "*.so*")
+install(DIRECTORY ${ORBBEC_LIBS_DIR}/ DESTINATION lib/ FILES_MATCHING PATTERN "*.so*" PATTERN "*.dylib")
 # Install extensions directory with explicit file copying to avoid symlink issues
 file(GLOB_RECURSE EXTENSION_FILES "${ORBBEC_LIBS_DIR}/extensions/*")
 if(EXTENSION_FILES)

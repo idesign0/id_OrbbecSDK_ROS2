@@ -43,7 +43,14 @@
 #include "orbbec_camera/jetson_nv_decoder.h"
 #endif
 
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+// glibc's malloc_trim() returns freed heap memory to the OS; macOS's closest equivalent is
+// malloc_zone_pressure_relief() on all zones.
+static inline int malloc_trim(size_t) { malloc_zone_pressure_relief(nullptr, 0); return 1; }
+#else
 #include <malloc.h>
+#endif
 
 namespace orbbec_camera {
 using namespace std::chrono_literals;

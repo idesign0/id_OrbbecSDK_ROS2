@@ -43,7 +43,14 @@
 
 #include <fstream>
 #include <iomanip>  // For std::put_time
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+// glibc's malloc_trim() returns freed heap memory to the OS; macOS's closest equivalent is
+// malloc_zone_pressure_relief() on all zones.
+static inline int malloc_trim(size_t) { malloc_zone_pressure_relief(nullptr, 0); return 1; }
+#else
 #include <malloc.h>
+#endif
 #include <sstream>
 
 std::string g_camera_name = "orbbec_camera";  // Assuming this is declared elsewhere
@@ -910,7 +917,22 @@ void OBCameraNodeDriver::rebootDeviceCallback(
   clock_gettime(CLOCK_REALTIME, &timeout);
   timeout.tv_sec += 15;
 
+#ifdef __APPLE__
+  // macOS has no pthread_mutex_timedlock: poll trylock until the deadline.
+  int lock_result;
+  while ((lock_result = pthread_mutex_trylock(orb_device_lock_)) == EBUSY) {
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    if (now.tv_sec > timeout.tv_sec ||
+        (now.tv_sec == timeout.tv_sec && now.tv_nsec >= timeout.tv_nsec)) {
+      lock_result = ETIMEDOUT;
+      break;
+    }
+    usleep(1000);
+  }
+#else
   int lock_result = pthread_mutex_timedlock(orb_device_lock_, &timeout);
+#endif
   if (lock_result != 0) {
     RCLCPP_WARN(logger_, "Failed to acquire process lock for reboot: %s", strerror(lock_result));
     return;
@@ -1305,7 +1327,7 @@ void OBCameraNodeDriver::initializeDevice(const std::shared_ptr<ob::Device> &dev
   RCLCPP_INFO_STREAM(logger_, "device unique id: " << device_unique_id_);
   RCLCPP_INFO_STREAM(logger_, "Current node pid: " << getpid());
   auto time_cost = std::chrono::duration_cast<std::chrono::milliseconds>(
-      std::chrono::high_resolution_clock::now() - start_time_);
+      std::chrono::system_clock::now() - start_time_);
   RCLCPP_DEBUG_STREAM(logger_, "Start device cost: " << time_cost.count() << " ms");
 
   const bool should_delay_stream_start = delay_stream_start_after_reconnect_.exchange(false) &&
@@ -1489,7 +1511,7 @@ void OBCameraNodeDriver::startDevice(const std::shared_ptr<ob::DeviceList> &list
 
   RCLCPP_INFO_THROTTLE(logger_, *get_clock(), 5000, "startDevice called");
 
-  start_time_ = std::chrono::high_resolution_clock::now();
+  start_time_ = std::chrono::system_clock::now();
   if (device_) {
     device_.reset();
   }
